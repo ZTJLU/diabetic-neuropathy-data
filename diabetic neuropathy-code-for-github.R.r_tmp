@@ -1,0 +1,474 @@
+
+
+{library(TwoSampleMR) # version 0.5.6
+  library(readxl) # version 1.4.1
+  library(gridExtra) # version 2.3 
+  library(forestplot) # version 3.1.1
+  library(scales) # version 1.2.1
+  library(tidyverse) # version 1.3.1
+  # library(mr.raps) # version 0.2
+}
+
+
+pqtl_plasma <- read_excel("/genetic_instrument_exposure_plasma_protein.xlsx")
+
+## decode 
+
+
+snp_MS <- format_data(
+  dat=t2d,
+  type = "outcome",
+  snps = pqtl_plasma$SNP,
+  header = TRUE,
+  snp_col = "SNP",
+  beta_col = "beta",
+  se_col = "se",
+  effect_allele_col = "effect_allele",
+  other_allele_col = "other_allele",
+  pval_col = "pval",
+  chr_col = "chr",
+  pos_col = "pos",
+  ncase_col = "num_cases",
+  ncontrol_col = "num_controls"
+)
+head(snp_MS)
+writexl::write_xlsx(snp_MS,"outcome_cushing_ukb_lee_newsig.xlsx")
+}
+
+# 糖尿病神经病变
+
+writexl::write_xlsx(snp_MS,"outcome_snp_AA.xlsx")
+
+snp_MS <- read_xlsx("outcome_snp_thyroid.xlsx")
+
+harmonised_plasma_MS <- harmonise_data(pqtl_plasma, snp_MS)
+
+
+writexl::write_xlsx(mr_result_pqtl_RA,"supplementary_mr_result_pqtl_withOR.xlsx")
+
+# Table 1 -----------------------------------------------------------------
+table1_plasma <- mr_plasma_MS %>% 
+  filter(pval < 0.05/1850,
+         method %in% c("Wald ratio","Inverse variance weighted")) %>% 
+  left_join(pqtl_plasma, by = "exposure")
+
+
+table1 <- table1_plasma %>% 
+  #bind_rows(table1_csf) %>% 
+  generate_odds_ratios()%>% 
+  mutate(`OR (95% CI)` = sprintf("%.2f (%.2f, %.2f)",or,or_lci95, or_uci95),
+         `P value` = scales::scientific(pval)
+         #`PVE` = paste0(sprintf("%.2f",100*pve),"%"),
+         #`F statistics` = sprintf("%.2f",F_statistics)
+         ) %>% 
+  dplyr::select(
+    #Tissue, 
+                Protein = exposure, 
+                #`UniProt ID` = UniProt,
+                SNP, `Effect allele` = effect_allele.exposure, 
+                `OR (95% CI)`, `P value`
+                #PVE, 
+                #`F statistics`,
+                #Author
+                )
+
+writexl::write_xlsx(table1,"primary_table1.xlsx")
+
+
+#pdf(file="volcano_plot-pQTL.pdf", width=10, height=10)
+png(filename = "volcano_plot_pQTL.png", width = 2000, height = 2000, res = 300)
+gridExtra::grid.arrange(
+  mr_plasma_MS %>% 
+    filter(method %in% c("Wald ratio","Inverse variance weighted")) %>% 
+    volcano_plot(number_comparasion = 1800,
+                 #legend.position = c(0.9,0.9),
+                 title = ""),
+  ncol = 1,
+  nrow = 1)
+
+############## 曼哈顿图 #############
+
+library(CMplot)
+
+CMplot(man, plot.type="m",multracks=F,
+       threshold=c(6.68e-05), ## 设置横线阈值 
+       #threshold.lty=c(1,2), 
+       threshold.lwd=c(1,1), threshold.col=c("black","grey"), amplify=TRUE, signal.col=
+         c("red","green"), signal.cex=1, file="jpg",file.name="",dpi=300,file.output=TRUE,
+       verbose=TRUE, highlight=SNPs, highlight.text=SNPs, highlight.text.cex=1.4)
+
+###### steiger ##################
+dat_steiger_eqtl <- harmonised_plasma_MS %>%
+  steiger_filtering()
+  #directionality_test()
+
+steiger_results <- steiger_filtering(harmonised_plasma_MS)
+
+#out <- directionality_test(harmonised_plasma_MS)
+
+steiger_results <- dat_steiger_eqtl[, c("exposure","steiger_dir", "steiger_pval")]
+
+writexl::write_xlsx(steiger_results,"supplementary_steiger_results_pqtl.xlsx")
+
+
+### elife 代码 ##########
+
+## Part 1  Univariable Mendelian randomization analysis ##
+library(readr)
+dat<-read_csv('Data/UVMR.csv')
+
+# Main results #
+library(TwoSampleMR)
+res <- generate_odds_ratios(mr_res = mr(dat,method_list = c(
+  "mr_ivw",
+  "mr_egger_regression",
+  "mr_weighted_median", 
+  "mr_two_sample_ml", 
+  "mr_wald_ratio")))
+res$OR <- round(res$or, digits = 2)
+res$ORLO <- round(res$or_lci95, digits = 2)
+res$ORUP <- round(res$or_uci95, digits = 2)
+res$OR_95CI <- paste(res$OR,"(",res$ORLO,",",res$ORUP,")",sep="")
+
+########   R2 and F values
+dat$EAF2 <- (1 - dat$eaf.exposure)
+dat$MAF <- pmin(dat$eaf.exposure,dat$EAF2)
+dat$R2 <- 2*(dat$beta.exposure^2)*dat$MAF*(1 - dat$MAF)
+PVEfx <- function(BETA, MAF, SE, N){
+  pve <- (2*(BETA^2)*MAF*(1 - MAF))/((2*(BETA^2)*MAF*(1 - MAF)) + ((SE^2)*2*N*MAF*(1 - MAF)))
+  return(pve)
+}
+dat$PVE <- mapply(PVEfx, dat$beta.exposure, dat$MAF, dat$se.exposure, N = dat$samplesize.exposure)
+dat$F <- ((dat$samplesize.exposure - 1 - 1)/1)*(dat$PVE/(1 - dat$PVE))
+
+# Heterogeneity and pleiotropy #
+het <- mr_heterogeneity(dat)
+pleio <- mr_pleiotropy_test(dat)
+
+# MR-PRESSO #
+library(RadialMR)
+res0 <- tsmr_to_rmr_format(dat)
+library(MRPRESSO)
+mrpre <- mr_presso(
+  BetaOutcome ="beta.outcome", 
+  BetaExposure = "beta.exposure", 
+  SdOutcome ="se.outcome", 
+  SdExposure = "se.exposure", 
+  OUTLIERtest = TRUE,
+  DISTORTIONtest = TRUE, 
+  data = res0, 
+  NbDistribution = 1000, 
+  SignifThreshold = 0.05)
+
+# Radial MR #
+mrrad <- ivw_radial(r_input = res0, alpha = 0.05,
+                    weights = 1, tol = 0.0001, summary = TRUE)
+plotly_radial(mrrad)
+
+## Part2  Mutivariable Mendelian randomization analysis ##
+library(readr)
+MVMR_exp<-read_csv('Data/MVMR_exp.csv')
+MVMR_out<-read_csv('Data/MVMR_out.csv')
+BMA_exp<-read_csv('Data/BMA_exp.csv')
+BMA_out<-read_csv('Data/BMA_out.csv')
+
+# Data harmonise #
+library(TwoSampleMR)
+dat_mv <- mv_harmonise_data(
+  exposure_dat = MVMR_exp,
+  outcome_dat = MVMR_out, 
+  harmonise_strictness = 2)
+
+library(TwoSampleMR)
+dat_bma <- mv_harmonise_data(
+  exposure_dat = BMA_exp,
+  outcome_dat = BMA_out, 
+  harmonise_strictness = 2)
+
+# MVMR results #
+library(GagnonMR)
+res_mv <- mv_multiple_MendelianRandomization(
+  exposure_outcome_harmonized=dat_mv,
+  pheno_cov_exp = 0,
+  only_IVW = FALSE)
+
+# MR-BMA results #
+## 以harmonise 后的数据作为输入 
+library(mrbma)
+res_bma <- mr_bma(
+  harmonized_data = dat_bma,
+  prior_prob = 0.5,
+  prior_sigma = 0.5,
+  top = 10,
+  kmin = 1,
+  kmax = 12,
+  remove_outliers = FALSE,
+  remove_influential = FALSE,
+  calculate_p = FALSE)
+bma_pp <- res_bma$model_best 
+bma_mip <- res_bma$mip_table
+
+
+### counts 文件 一致性聚类后 差异分析 ############# 
+library(readxl)
+library(limma)
+library(reshape2)
+library(ggpubr)
+library(ggplot2)
+library(ggrepel)
+library(openxlsx)
+library(pheatmap)
+library(ggsci)
+library(scales)
+library(DESeq2)
+
+logFCfilter = 1  #logFC过滤标准
+fdrFilter = 0.05  #fdr/Pvalue过滤标准
+
+#读取输入文件
+rt <- as.data.frame(read_excel("/Volumes/糖尿病神经病变/RNAseq验证/GSE134431_181016_diabetic_rna-seq_results.gene.rpkm.xlsx")) # 线粒体相关故事引出
+
+rt=as.matrix(rt)
+rownames(rt)=rt[,1]
+exp=rt[,2:ncol(rt)]
+dimnames=list(rownames(exp),colnames(exp))
+data=matrix(as.numeric(as.matrix(exp)),nrow=nrow(exp),dimnames=dimnames)
+data=avereps(data)
+#data=data[rowMeans(data)>0,]
+head(data)
+
+#读取分组文件
+list = as.data.frame(read_excel("/Volumes/糖尿病神经病变/RNAseq验证/一致性聚类/class_result一致性聚类对样本分组.xlsx"))
+table(list$class)
+head(list)
+rownames(list) = list[,2]
+same = intersect(rownames(list),colnames(data))
+list = list[same,]
+data = data[,same]
+list = list[order(list$class),]
+data = data[,list$sample]
+colnames(data) = list$class
+ordertab = list
+list = factor(colnames(data))
+list = model.matrix(~factor(list)+0) 
+colnames(list) = c("normal","DN") 
+
+#构建差异分析
+df.fit = lmFit(data, list)  
+df.matrix = makeContrasts(DN - normal, levels = list)
+fit = contrasts.fit(df.fit, df.matrix)
+fit = eBayes(fit)
+tempOutput = topTable(fit,n = Inf, adjust = "fdr")
+nrDEG = na.omit(tempOutput)    ## 去掉数据中有NA的行或列
+diffsig = cbind(gene=rownames(nrDEG),nrDEG) 
+
+writexl::write_xlsx(diffsig,"差异分析结果_cluster1_cluster2_result.xlsx")
+
+
+#########  火山图  一致性聚类差异分析 #############
+library(readxl) ##数据读取使用的包
+library(dplyr) ##数据处理使用的包
+
+BRCA_Match_DEG <- as.data.frame(read_excel("/Volumes/糖尿病神经病变/差异分析结果_cluster1_cluster2_result.xlsx"))
+
+BRCA_Match_DEG$log10FDR <- -log10(BRCA_Match_DEG$P.Value)
+head(BRCA_Match_DEG)
+colnames(BRCA_Match_DEG)[1] <- "gene_name"
+
+
+BRCA_Match_DEG <- BRCA_Match_DEG %>% 
+  mutate(DEG = case_when(
+    logFC > 1 & P.Value < 0.05 ~ "Up",    # 条件为正且显著的差异表达为"up"
+    logFC < -1 & P.Value < 0.05 ~ "Down",  # 条件为负且显著的差异表达为"down"
+    TRUE ~ "Unchanged"                         # 所有其他情况设置为"no"
+  ))
+
+
+-log10(0.05)
+
+up <- BRCA_Match_DEG$gene_name[BRCA_Match_DEG$P.Value < 0.05 & BRCA_Match_DEG$logFC > 1]
+down <- BRCA_Match_DEG$gene_name[BRCA_Match_DEG$P.Value < 0.05 & BRCA_Match_DEG$logFC < -0.5]
+
+##根据条件打标签
+#BRCA_Match_DEG$label <- ifelse(BRCA_Match_DEG$log10FDR > 1.30103 & abs(BRCA_Match_DEG$log2FoldChange) > 1,BRCA_Match_DEG$gene_name,"")
+##手动选择单个标签
+#BRCA_Match_DEG$label <- ifelse(BRCA_Match_DEG$gene_name %in% c("DPP4") ,BRCA_Match_DEG$gene_name,"")
+
+##手动批量选择标签
+#BRCA_Match_DEG  <- BRCA_Match_DEG %>% mutate(label = ifelse(gene_name %in% c("CAPN11","VEGFD","PAMR1"),gene_name,label))
+
+
+
+
+
+#######  GO  富集分析  一致性聚类后   ###############
+library(tidyverse)
+library("biomaRt")
+library("org.Hs.eg.db")
+library(clusterProfiler)
+
+
+#### 提取差异基因列表 
+dat <- BRCA_Match_DEG
+
+diff_genes_venn <- dat$gene_name[dat$P.Value < 0.05 & abs(dat$logFC) > 1]
+
+common_genes_MS <- diff_genes_venn
+
+#common_genes_MS %>% unlist() %>%  # 将字符向量列表转换为单个的字符向量
+#  paste0(collapse = "\n") %>%  #将字符向量按换行符拼接成一个多行字符串
+#  cat()
+
+gene.MS <- bitr(common_genes_MS,
+                fromType = "SYMBOL",
+                toType = c("ENTREZID"),
+                OrgDb = org.Hs.eg.db)# 物种是人类
+head(gene.MS)
+
+gene_list_MS <- as.list(gene.MS$ENTREZID)
+
+ego_MS <- enrichGO(gene = gene_list_MS,
+                   OrgDb = org.Hs.eg.db,
+                   ont = "all",
+                   pAdjustMethod = "BH",
+                   minGSSize = 1,
+                   pvalueCutoff =1, 
+                   qvalueCutoff =1,
+                   readable = TRUE)
+
+GO <- ego_MS@result
+
+writexl::write_xlsx(GO,"GO-一致性聚类后结果.xlsx")
+
+png(filename = "GO_diffgenes一致性聚类后差异基因.png", width = 3000, height = 2800, res = 300)
+#气泡图
+dotplot(ego_MS, split="ONTOLOGY",showCategory = 4,label_format=50)+ 
+  facet_grid(ONTOLOGY~.,scale="free")+
+  theme(panel.grid = element_blank())+#修改主题
+  theme(axis.title =element_text(size = 12, color = 'black'),
+        axis.text.y =element_text(size = 12),
+        legend.title=element_text(size=12))+
+  scale_color_gradient(high="#FC8D62",low="#4b5cc4")#设置颜色
+
+dev.off()
+
+
+
+####### GSEA 分析 ################
+{library(tidyverse)
+  library(AnnotationDbi)
+  library(org.Hs.eg.db)
+  library(clusterProfiler)
+  library(biomaRt)
+  library(enrichplot)
+  library(readxl)
+  library(org.Mm.eg.db)}
+
+#setwd("/Volumes/糖尿病足/Figure") #进入存放数据的工作目录
+
+## 在这换数据集
+### 好数据   human 
+genelist_input <- as.data.frame(read_excel("/Volumes/糖尿病神经病变/RNAseq验证/DESeq2_result.xlsx"))
+
+head(genelist_input)
+#genename <- as.character(genelist_input[,1]) #提取第一列基因名
+
+#genename <-  genelist_input$gene[genelist_input$P.Value < 0.05 & genelist_input$logFC > 1]
+#head(genename)
+genename <- genelist_input$gene
+
+### human
+#gene_map <- select(org.Hs.eg.db, keys=genename, keytype="SYMBOL", columns=c("ENTREZID")) #将SYMBOL格式的ID换成ENTREZ格式的ID。
+
+gene_map<-bitr(genename, 
+            fromType = "SYMBOL",
+            toType = "ENTREZID",
+            OrgDb = "org.Hs.eg.db")
+
+non_duplicates_idx <- which(duplicated(gene_map$SYMBOL) == FALSE)
+
+gene_map <- gene_map[non_duplicates_idx, ] #去除重复值
+
+
+#colnames(gene_map)[1]<-"id" #输出mapping结果
+
+colnames(genelist_input)[1]<-"gene_id" #输出mapping结果
+colnames(gene_map)[1]<-"gene_id" #输出mapping结果
+
+head(gene_map)
+head(genelist_input)
+
+#temp<-inner_join(gene_map,genelist_input,by = "id")  # gene_id /  id 
+
+temp<-inner_join(gene_map,genelist_input,by = "gene_id")
+
+temp<-temp[,-1]
+temp<-na.omit(temp)
+
+#temp$logFC<-sort(temp$logFC,decreasing = T)
+
+temp$logFC<-sort(temp$logFC,decreasing = T) #### GSE114007 注意这一步，不是所有名称都一致
+
+head(temp)
+geneList = temp[,2]  ### logFC 列
+#geneList = temp[,3] 
+
+names(geneList) = as.character(temp[,1])
+geneList
+
+#geneList1 <- geneList[1:1800]
+
+### human
+library(future)
+plan("multisession", workers =4) #多线程运算 
+Go_gseresult <- gseGO(geneList, 'org.Hs.eg.db', keyType = "ENTREZID", ont="ALL", pvalueCutoff=1)   #使用GSEA进行GO富集分析
+
+Go_gseresult2 <-as.data.frame(Go_gseresult)
+
+#1:3：这表示在图上显示前3条富集结果，也可以根据自己分析需要指定输出某一条结果；
+#Go_gseresult：GO富集分析结果；title：加上标题；pvalue_table：是否在图上显示P值列表。
+
+geneSetID = c('GO:0198738',"GO:0016055","GO:0002181") #      LTBP4
+
+geneSetID = c('GO:0070372',"GO:0043409","GO:0033002") #    MMAB
+
+geneSetID = c('GO:0038203',"GO:0052646","GO:0030888") #    MMAB
+
+
+#png(file="DPP4OE_WT_fission.png", width=2000, height=1500,res = 300)
+#tiff(file='模式图3.tiff',     width = 10,height =10, units ="cm", #单位
+#     #compression="lzw",
+#     bg="white", #背景色
+#     res=300 #分辨率
+#)
+library(GseaVis)
+
+png(file="GSEA_3.png", width=3000, height=2000,res = 300)
+
+gseaNb(object = Go_gseresult,
+       geneSetID = geneSetID,
+       #curveCol = circlize::rand_color(4),
+       subPlot = 2,
+       #termWidth = 45,
+       addPval = T
+       #curveCol = c('#FF162D'), #ES折线图颜色更改
+       #curveCol = c('#CD5555'), #ES折线图颜色更改
+       #htCol = c("blue", "red"), #热图条颜色更改
+       #pDigit = 2,
+       #pvalSize = 5,
+       #legend.position = c(0.8,0.8),
+       #addGene = gene,
+       #pvalX = 0.3,pvalY = 0.2
+)
+#h1
+dev.off()
+
+
+
+
+
+
+
+
+
+
